@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>E2EE Chat - Login</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="js/crypto-utils.js"></script>
+</head>
+<body class="bg-gray-900 text-white h-screen flex items-center justify-center">
+
+    <div class="bg-gray-800 p-8 rounded-lg shadow-lg w-96">
+        <h2 class="text-2xl font-bold mb-6 text-center text-blue-400">Secure Chat Login</h2>
+        
+        <!-- Tabs -->
+        <div class="flex justify-center mb-6 border-b border-gray-700">
+            <button id="tabLogin" class="px-4 py-2 text-blue-400 border-b-2 border-blue-400">Login</button>
+            <button id="tabRegister" class="px-4 py-2 text-gray-400 hover:text-white">Register</button>
+        </div>
+
+        <!-- Login Form -->
+        <form id="loginForm" class="space-y-4">
+            <input type="text" id="loginUsername" placeholder="Username" class="w-full p-2 rounded bg-gray-700 border border-gray-600 focus:outline-none focus:border-blue-500" required>
+            <input type="password" id="loginPassword" placeholder="Password" class="w-full p-2 rounded bg-gray-700 border border-gray-600 focus:outline-none focus:border-blue-500" required>
+            <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 p-2 rounded font-bold">Login</button>
+        </form>
+
+        <!-- Register Form (Hidden) -->
+        <form id="registerForm" class="space-y-4 hidden">
+            <div class="text-xs text-yellow-400 mb-2">Registration generates keys that are securely backed up (encrypted with your password).</div>
+            <input type="text" id="regUsername" placeholder="Username" class="w-full p-2 rounded bg-gray-700 border border-gray-600 focus:outline-none focus:border-green-500" required>
+            <input type="password" id="regPassword" placeholder="Password" class="w-full p-2 rounded bg-gray-700 border border-gray-600 focus:outline-none focus:border-green-500" required>
+            <button type="submit" class="w-full bg-green-600 hover:bg-green-700 p-2 rounded font-bold">Register & Generate Keys</button>
+        </form>
+
+        <p id="errorMsg" class="mt-4 text-red-400 text-sm text-center hidden"></p>
+        <p id="loadingMsg" class="mt-4 text-blue-400 text-sm text-center hidden">Processing Cryptography...</p>
+    </div>
+
+    <script>
+        const API_URL = '/api/auth';
+        
+        // Tab Switching
+        document.getElementById('tabLogin').onclick = () => toggleTab('login');
+        document.getElementById('tabRegister').onclick = () => toggleTab('register');
+
+        function toggleTab(mode) {
+            document.getElementById('errorMsg').classList.add('hidden');
+            if (mode === 'login') {
+                document.getElementById('loginForm').classList.remove('hidden');
+                document.getElementById('registerForm').classList.add('hidden');
+                document.getElementById('tabLogin').className = "px-4 py-2 text-blue-400 border-b-2 border-blue-400";
+                document.getElementById('tabRegister').className = "px-4 py-2 text-gray-400 hover:text-white";
+            } else {
+                document.getElementById('loginForm').classList.add('hidden');
+                document.getElementById('registerForm').classList.remove('hidden');
+                document.getElementById('tabLogin').className = "px-4 py-2 text-gray-400 hover:text-white";
+                document.getElementById('tabRegister').className = "px-4 py-2 text-green-400 border-b-2 border-green-400";
+            }
+        }
+
+        function showLoading(show) {
+            const el = document.getElementById('loadingMsg');
+            if(show) el.classList.remove('hidden');
+            else el.classList.add('hidden');
+        }
+
+        // --- REGISTER ---
+        document.getElementById('registerForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('regUsername').value;
+            const password = document.getElementById('regPassword').value;
+
+            showLoading(true);
+
+            try {
+                // 1. Generate Key Pair
+                const keyPair = await CryptoUtils.generateKeyPair();
+                
+                // 2. Export Public Key (for server)
+                const publicKeyB64 = await CryptoUtils.exportKey(keyPair.publicKey);
+
+                // 3. Encrypt Private Key with Password (for backup)
+                const encryptedPrivateKeyBundle = await CryptoUtils.encryptPrivateKeyWithPassword(keyPair.privateKey, password);
+
+                // 4. Send to server
+                const res = await fetch(`${API_URL}/register`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        username, 
+                        password, 
+                        publicKey: publicKeyB64,
+                        encryptedPrivateKey: encryptedPrivateKeyBundle
+                    })
+                });
+
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error);
+
+                // 5. Save Private Key Locally so we are logged in immediately
+                const privateKeyB64 = await CryptoUtils.exportPrivateKey(keyPair.privateKey);
+                localStorage.setItem(`priv_key_${username}`, privateKeyB64);
+
+                alert("Registration successful! You can now login.");
+                toggleTab('login');
+            } catch (err) {
+                showError(err.message);
+            } finally {
+                showLoading(false);
+            }
+        };
+
+        // --- LOGIN ---
+        document.getElementById('loginForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const username = document.getElementById('loginUsername').value;
+            const password = document.getElementById('loginPassword').value;
+
+            showLoading(true);
+
+            try {
+                // 1. Authenticate with server
+                const res = await fetch(`${API_URL}/login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error);
+
+                // 2. Decrypt the Private Key from the server using the password
+                // This restores the key on this new device
+                try {
+                    const privateKeyObj = await CryptoUtils.decryptPrivateKeyWithPassword(data.encryptedPrivateKey, password);
+                    const privateKeyB64 = await CryptoUtils.exportPrivateKey(privateKeyObj);
+                    
+                    // Save to local storage for the Chat page to use
+                    localStorage.setItem(`priv_key_${data.username}`, privateKeyB64);
+                } catch (decryptErr) {
+                    console.error(decryptErr);
+                    throw new Error("Login successful, but failed to decrypt your private key. Did you change your password?");
+                }
+
+                // 3. Proceed to chat
+                localStorage.setItem('chat_user', JSON.stringify(data));
+                window.location.href = 'chat.html';
+            } catch (err) {
+                showError(err.message);
+            } finally {
+                showLoading(false);
+            }
+        };
+
+        function showError(msg) {
+            const el = document.getElementById('errorMsg');
+            el.innerText = msg;
+            el.classList.remove('hidden');
+        }
+    </script>
+</body>
+</html>
